@@ -18,7 +18,7 @@ from pathlib import Path
 
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-T"]
 CONSOLE_TASKS = {"vncproxy", "vncshell", "spiceproxy", "termproxy"}
-COLORS = {"red": "31", "green": "32", "yellow": "33"}
+COLORS = {"red": "31", "green": "32", "yellow": "33", "dim": "2"}
 _CONFIG: dict | None = None
 _CONFIG_PATH: Path | None = None
 
@@ -186,16 +186,39 @@ def in_backup(now: dt.time | None = None, window: tuple[dt.time, dt.time] | None
     return window[0] <= now < window[1]
 
 
+ONBOOT_PROBE = (
+    "awk 'FNR==1{skip=0} /^\\[/{skip=1} !skip && /^onboot:/{print FILENAME, $2}' "
+    "/etc/pve/nodes/*/lxc/*.conf /etc/pve/nodes/*/qemu-server/*.conf 2>/dev/null; true"
+)
+
+
+def parse_onboot(text: str) -> set[int]:
+    """Guest numbers set to start at boot. Snapshot sections are not read."""
+    found = set()
+    for line in text.splitlines():
+        path, _, value = line.strip().rpartition(" ")
+        name = path.rsplit("/", 1)[-1].removesuffix(".conf")
+        if name.isdigit() and value == "1":
+            found.add(int(name))
+    return found
+
+
 def cluster() -> tuple[list, list]:
     raw = ssh(
         cluster_host(),
         "echo ---STATUS---; pvesh get /cluster/status --output-format json; "
-        "echo ---VMS---; pvesh get /cluster/resources --type vm --output-format json",
+        "echo ---VMS---; pvesh get /cluster/resources --type vm --output-format json; "
+        "echo ---ONBOOT---; " + ONBOOT_PROBE,
         timeout=45,
     )
+    raw, onboot_raw = raw.split("---ONBOOT---", 1)
     status_raw, vm_raw = raw.split("---VMS---", 1)
     status_raw = status_raw.split("---STATUS---", 1)[1]
-    return json.loads(status_raw), json.loads(vm_raw)
+    vms = json.loads(vm_raw)
+    onboot = parse_onboot(onboot_raw)
+    for row in vms:
+        row["onboot"] = int(row["vmid"]) in onboot
+    return json.loads(status_raw), vms
 
 
 def frigate() -> tuple[bool, str]:
@@ -244,6 +267,7 @@ def guest_rows(vms: list) -> list[dict]:
                 "name": row.get("name") or "",
                 "status": row.get("status") or "",
                 "node": row.get("node") or "",
+                "onboot": bool(row.get("onboot")),
             }
             for row in vms
         ),
@@ -251,10 +275,17 @@ def guest_rows(vms: list) -> list[dict]:
     )
 
 
+def guest_color(row: dict) -> str:
+    """Red is a stopped guest that starts at boot. A guest kept off on purpose is dim."""
+    if row["status"] == "running":
+        return "green"
+    return "red" if row.get("onboot") else "dim"
+
+
 def print_guest_table(rows: list[dict]) -> None:
     print(f"{'#':>5}  {'type':<4}  {'status':<10}  {'node':<6}  name")
     for row in rows:
-        status = paint(f"{row['status']:<10}", state_color(row["status"]))
+        status = paint(f"{row['status']:<10}", guest_color(row))
         print(
             f"{row['vmid']:>5}  {row['type']:<4}  {status}  {row['node']:<6}  {row['name']}"
         )
@@ -369,8 +400,13 @@ def print_status(snap: dict) -> None:
     print("  ".join(cells))
     print(reboot_line(snap["nodes"]))
     stopped = f"{snap['guests_stopped']} stopped"
-    if snap["guests_stopped"]:
-        stopped = paint(stopped, "red")
+    should_run = sum(
+        1 for row in snap["guests"] if row["status"] != "running" and row.get("onboot")
+    )
+    if should_run:
+        stopped = paint(f"{stopped} ({should_run} set to start at boot)", "red")
+    elif snap["guests_stopped"]:
+        stopped = paint(stopped, "dim")
     print(f"guests  {snap['guests_running']} running, {stopped}")
     if section("frigate"):
         frig = snap["frigate"]
@@ -1235,6 +1271,17 @@ def self_check() -> int:
     assert update_action("aaa", None, False, False) == "none"
     assert update_action("aaa", "bbb", False, True) == "skip"
     assert update_action("aaa", "bbb", False, False) == "pull"
+    boot = (
+        "/etc/pve/nodes/node-a/lxc/203.conf 1\n"
+        "/etc/pve/nodes/node-b/lxc/103.conf 0\n"
+        "/etc/pve/nodes/node-b/qemu-server/101.conf 1\n"
+    )
+    assert parse_onboot(boot) == {101, 203}
+    assert parse_onboot("") == set()
+    assert sample_rows[0]["onboot"] is False
+    assert guest_color({"status": "running", "onboot": False}) == "green"
+    assert guest_color({"status": "stopped", "onboot": True}) == "red"
+    assert guest_color({"status": "stopped", "onboot": False}) == "dim"
     example = (Path(__file__).resolve().parent / "lab.example.toml").read_text()
     parsed = tomllib.loads(example)
     assert parsed["cluster"] == "node-a"

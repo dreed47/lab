@@ -154,7 +154,7 @@ These names still open when the notes have no `open:` line, if they are listed u
 
 `lab status` is the overview. `lab tasks` is the jobs since yesterday at midnight. Console sessions are skipped. A clean report exits 0. Anything that needs a look exits 1, and a backup warning includes the lines from that job's log.
 
-In a terminal, `lab status` is colored: green is up or running, red is down or stopped, yellow is a node that is up but waiting for a reboot. Piped output has no color. `NO_COLOR=1` turns it off. `FORCE_COLOR=1` turns it on.
+In a terminal, `lab status` is colored: green is up or running, red is down, yellow is a node that is up but waiting for a reboot. A stopped guest is red when it is set to start at boot, and dim when it is not, so a guest you keep off on purpose does not look like an outage. Piped output has no color. `NO_COLOR=1` turns it off. `FORCE_COLOR=1` turns it on.
 
 The `reboot` line names each node that has `/var/run/reboot-required`, or a newer kernel in `/boot` than the one it is running. It reads each node over SSH, so every cluster node needs a `Host` entry on this PC. A node it cannot reach is listed as not checked.
 
