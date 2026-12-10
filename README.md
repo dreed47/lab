@@ -60,7 +60,7 @@ An agent should follow `skills/lab/init-prompt.md`: ask for the host names and g
 
 `lab` can run on more than one computer. Each computer has two parts, and they are updated differently.
 
-The program is the git checkout. Update it with `git pull` in `~/code/lab`. Do not copy the script from another computer. A copied script goes stale. Edit and push from one checkout. The other computers only pull. Pull before you edit, or an old checkout can push over newer work.
+The program is the git checkout. It updates itself: each run asks the remote for the newest `main`. When the checkout is behind, `lab` prints one line, pulls with `--ff-only`, and runs your command on the new version. It stays quiet when the remote cannot be reached. It warns and does not pull when the checkout has uncommitted changes, and it does nothing on a branch other than `main`. `lab status --json` and `lab --self-check` skip the check. `LAB_NO_UPDATE=1` turns it off. A manual `git pull` in `~/code/lab` still works. Do not copy the script from another computer. A copied script goes stale. Edit and push from one checkout. The other computers only pull. Pull before you edit, or an old checkout can push over newer work.
 
 The config is `~/.config/lab/config.toml`. It is not in git. It has your host names. After you change it, copy that one file to every computer that runs `lab`:
 

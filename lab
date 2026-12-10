@@ -1099,6 +1099,57 @@ def cmd_init(args) -> int:
     return 0
 
 
+def git(args: list[str], timeout: int) -> str | None:
+    root = Path(__file__).resolve().parent
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root)] + args,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def update_action(local: str | None, remote: str | None, have_remote: bool, dirty: bool) -> str:
+    if not local or not remote or local == remote or have_remote:
+        return "none"
+    return "skip" if dirty else "pull"
+
+
+def maybe_update() -> None:
+    """Pull this checkout when origin/main is ahead. Quiet when offline or current."""
+    if os.environ.get("LAB_NO_UPDATE"):
+        return
+    root = Path(__file__).resolve().parent
+    if not (root / ".git").exists() or git(["rev-parse", "--abbrev-ref", "HEAD"], 5) != "main":
+        return
+    local = git(["rev-parse", "HEAD"], 5)
+    listed = git(["ls-remote", "-q", "origin", "refs/heads/main"], 3)
+    remote = listed.split()[0] if listed else None
+    if not local or not remote or local == remote:
+        return
+    have_remote = git(["merge-base", "--is-ancestor", remote, "HEAD"], 5) is not None
+    dirty = bool(git(["status", "--porcelain", "--untracked-files=no"], 5))
+    action = update_action(local, remote, have_remote, dirty)
+    if action == "none":
+        return
+    where = f"{local[:7]} here, {remote[:7]} on origin"
+    if action == "skip":
+        print(f"lab is behind ({where}). Not pulling: {root} has uncommitted changes.", file=sys.stderr)
+        return
+    if git(["pull", "-q", "--ff-only", "origin", "main"], 30) is None:
+        print(f"lab is behind ({where}). Pull failed. Run: git -C {root} pull --ff-only", file=sys.stderr)
+        return
+    print(f"lab was behind. Updated {local[:7]} -> {remote[:7]}.", file=sys.stderr)
+    sys.stderr.flush()
+    os.environ["LAB_NO_UPDATE"] = "1"
+    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())] + sys.argv[1:])
+
+
 def self_check() -> int:
     window = (dt.time(2, 0), dt.time(2, 45))
     assert in_backup(dt.time(2, 0), window)
@@ -1179,6 +1230,11 @@ def self_check() -> int:
         "reboot  pending  node-a (7.0.14-17-pve -> 7.0.14-32-pve)  not checked  node-c"
     )
     assert reboot_line(sample_nodes[1:2], False) == "reboot  none pending"
+    assert update_action("aaa", "aaa", True, False) == "none"
+    assert update_action("aaa", "bbb", True, False) == "none"
+    assert update_action("aaa", None, False, False) == "none"
+    assert update_action("aaa", "bbb", False, True) == "skip"
+    assert update_action("aaa", "bbb", False, False) == "pull"
     example = (Path(__file__).resolve().parent / "lab.example.toml").read_text()
     parsed = tomllib.loads(example)
     assert parsed["cluster"] == "node-a"
@@ -1265,6 +1321,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.self_check:
         return self_check()
+    if args.cmd and not getattr(args, "json", False):
+        maybe_update()
     if args.cmd == "status":
         return cmd_status(args.json)
     if args.cmd == "frigate":
