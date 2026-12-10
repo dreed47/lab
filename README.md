@@ -102,8 +102,8 @@ A VM login tries the users listed in `[ssh]`. The example uses `root`. Add the a
 
 | Command | What you get |
 |---|---|
-| `lab status` | Quorum, each node, Frigate health, and every container and VM |
-| `lab status --json` | The same facts as JSON |
+| `lab status` | Quorum, each node, pending reboots, Frigate health, and every container and VM |
+| `lab status --json` | The same facts as JSON, with the running and newest installed kernel per node |
 | `lab on node-b` | Guests on that one node |
 | `lab where adguard` | Every guest with that name or number |
 | `lab find garage` | Guest names and Zigbee2MQTT friendly names that contain the word. Does not read the Zigbee key |
@@ -153,6 +153,10 @@ These names still open when the notes have no `open:` line, if they are listed u
 ## Morning check
 
 `lab status` is the overview. `lab tasks` is the jobs since yesterday at midnight. Console sessions are skipped. A clean report exits 0. Anything that needs a look exits 1, and a backup warning includes the lines from that job's log.
+
+In a terminal, `lab status` is colored: green is up or running, red is down or stopped, yellow is a node that is up but waiting for a reboot. Piped output has no color. `NO_COLOR=1` turns it off. `FORCE_COLOR=1` turns it on.
+
+The `reboot` line names each node that has `/var/run/reboot-required`, or a newer kernel in `/boot` than the one it is running. It reads each node over SSH, so every cluster node needs a `Host` entry on this PC. A node it cannot reach is listed as not checked.
 
 Backups run at 02:00–02:45. In that window `lab status` and `lab zigbee` say that MQTT and Zigbee2MQTT are stopped on purpose.
 

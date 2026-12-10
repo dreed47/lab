@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -17,6 +18,7 @@ from pathlib import Path
 
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-T"]
 CONSOLE_TASKS = {"vncproxy", "vncshell", "spiceproxy", "termproxy"}
+COLORS = {"red": "31", "green": "32", "yellow": "33"}
 _CONFIG: dict | None = None
 _CONFIG_PATH: Path | None = None
 
@@ -138,6 +140,26 @@ def on_lan(ip: str) -> bool:
 
 
 
+def use_color() -> bool:
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE"):
+        return True
+    return sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+
+
+def paint(text: str, color: str, on: bool | None = None) -> str:
+    if on is None:
+        on = use_color()
+    if not on or not text:
+        return text
+    return f"\033[{COLORS[color]}m{text}\033[0m"
+
+
+def state_color(state: str) -> str:
+    return "green" if state in ("running", "up", "healthy") else "red"
+
+
 def ssh(host: str, remote: str, timeout: int = 30) -> str:
     try:
         done = subprocess.run(
@@ -232,9 +254,68 @@ def guest_rows(vms: list) -> list[dict]:
 def print_guest_table(rows: list[dict]) -> None:
     print(f"{'#':>5}  {'type':<4}  {'status':<10}  {'node':<6}  name")
     for row in rows:
+        status = paint(f"{row['status']:<10}", state_color(row["status"]))
         print(
-            f"{row['vmid']:>5}  {row['type']:<4}  {row['status']:<10}  {row['node']:<6}  {row['name']}"
+            f"{row['vmid']:>5}  {row['type']:<4}  {status}  {row['node']:<6}  {row['name']}"
         )
+
+
+REBOOT_PROBE = (
+    "uname -r; echo ---; test -e /var/run/reboot-required && echo flag; "
+    "echo ---; ls /boot/vmlinuz-* 2>/dev/null"
+)
+
+
+def kernel_key(version: str) -> tuple:
+    return tuple(int(part) for part in re.findall(r"\d+", version))
+
+
+def parse_reboot(text: str) -> dict:
+    running, flag, boot = (part.strip() for part in text.split("---", 2))
+    installed = [
+        line.rsplit("/vmlinuz-", 1)[1] for line in boot.splitlines() if "/vmlinuz-" in line
+    ]
+    newest = max(installed, key=kernel_key) if installed else running
+    newer = kernel_key(newest) > kernel_key(running)
+    return {
+        "kernel": running,
+        "kernel_installed": newest if newer else running,
+        "reboot_pending": bool(flag) or newer,
+    }
+
+
+def reboot_state(node: str) -> dict:
+    try:
+        return parse_reboot(ssh(node, REBOOT_PROBE, timeout=15))
+    except (SystemExit, ValueError, IndexError):
+        return {"kernel": "", "kernel_installed": "", "reboot_pending": None}
+
+
+def reboot_states(nodes: list[str]) -> dict:
+    if not nodes:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes)) as pool:
+        return dict(zip(nodes, pool.map(reboot_state, nodes)))
+
+
+def reboot_line(nodes: list[dict], color: bool | None = None) -> str:
+    pending, unknown = [], []
+    for row in nodes:
+        if not row["online"]:
+            continue
+        if row.get("reboot_pending") is None:
+            unknown.append(row["name"])
+        elif row["reboot_pending"]:
+            item = row["name"]
+            if row["kernel_installed"] != row["kernel"]:
+                item += f" ({row['kernel']} -> {row['kernel_installed']})"
+            pending.append(item)
+    parts = []
+    if pending:
+        parts.append(paint("pending  " + ", ".join(pending), "yellow", color))
+    if unknown:
+        parts.append("not checked  " + ", ".join(unknown))
+    return "reboot  " + ("  ".join(parts) if parts else "none pending")
 
 
 def snapshot() -> dict:
@@ -252,10 +333,15 @@ def snapshot() -> dict:
     cluster_row = next(row for row in status if row.get("type") == "cluster")
     guests = guest_rows(vms)
     running = sum(1 for row in guests if row["status"] == "running")
+    node_rows = [{"name": row["name"], "online": bool(row.get("online"))} for row in nodes]
+    reboots = reboot_states([row["name"] for row in node_rows if row["online"]])
+    unchecked = {"kernel": "", "kernel_installed": "", "reboot_pending": None}
+    for row in node_rows:
+        row.update(reboots.get(row["name"]) or unchecked)
     return {
         "name": cluster_row.get("name"),
         "quorate": bool(cluster_row.get("quorate")),
-        "nodes": [{"name": row["name"], "online": bool(row.get("online"))} for row in nodes],
+        "nodes": node_rows,
         "guests_running": running,
         "guests_stopped": len(guests) - running,
         "guests": guests,
@@ -266,14 +352,33 @@ def snapshot() -> dict:
 
 def print_status(snap: dict) -> None:
     online = sum(1 for row in snap["nodes"] if row["online"])
-    quorum = "quorate" if snap["quorate"] else "NO QUORUM"
-    print(f"{snap['name']}  {quorum}  {online}/{len(snap['nodes'])} nodes")
-    print("  ".join(f"{row['name']} {'up' if row['online'] else 'DOWN'}" for row in snap["nodes"]))
-    print(f"guests  {snap['guests_running']} running, {snap['guests_stopped']} stopped")
+    quorum = paint("quorate", "green") if snap["quorate"] else paint("NO QUORUM", "red")
+    count = paint(
+        f"{online}/{len(snap['nodes'])} nodes",
+        "green" if online == len(snap["nodes"]) else "red",
+    )
+    print(f"{snap['name']}  {quorum}  {count}")
+    cells = []
+    for row in snap["nodes"]:
+        if not row["online"]:
+            cells.append(paint(f"{row['name']} DOWN", "red"))
+        elif row.get("reboot_pending"):
+            cells.append(paint(f"{row['name']} up", "yellow"))
+        else:
+            cells.append(paint(f"{row['name']} up", "green"))
+    print("  ".join(cells))
+    print(reboot_line(snap["nodes"]))
+    stopped = f"{snap['guests_stopped']} stopped"
+    if snap["guests_stopped"]:
+        stopped = paint(stopped, "red")
+    print(f"guests  {snap['guests_running']} running, {stopped}")
     if section("frigate"):
         frig = snap["frigate"]
         state = "running" if frig["running"] else "down"
-        print(f"{section('frigate')['host']}  {state}  {frig['health']}")
+        health = frig["health"]
+        if health not in ("", "none"):
+            health = paint(health, state_color(health))
+        print(f"{section('frigate')['host']}  {paint(state, state_color(state))}  {health}")
         if frig["error"]:
             print(f"  {frig['error']}")
     print_guest_table(snap["guests"])
@@ -1048,6 +1153,32 @@ def self_check() -> int:
     assert [row["vmid"] for row in hits] == [103, 203]
     assert find_guests(sample_rows, "9999") == []
     assert [row["vmid"] for row in find_guests(sample_rows, "103")] == [103]
+    assert paint("up", "green", False) == "up"
+    assert paint("up", "green", True) == "\033[32mup\033[0m"
+    assert state_color("running") == "green" and state_color("stopped") == "red"
+    probe = "7.0.14-17-pve\n---\nflag\n---\n/boot/vmlinuz-7.0.14-9-pve\n/boot/vmlinuz-7.0.14-32-pve\n"
+    assert parse_reboot(probe) == {
+        "kernel": "7.0.14-17-pve",
+        "kernel_installed": "7.0.14-32-pve",
+        "reboot_pending": True,
+    }
+    current = parse_reboot(
+        "7.0.14-32-pve\n---\n---\n/boot/vmlinuz-7.0.14-32-pve\n/boot/vmlinuz-6.17.13-21-pve\n"
+    )
+    assert current["reboot_pending"] is False
+    assert current["kernel_installed"] == "7.0.14-32-pve"
+    assert parse_reboot("7.0.14-32-pve\n---\nflag\n---\n")["reboot_pending"] is True
+    unchecked = {"kernel": "", "kernel_installed": "", "reboot_pending": None}
+    sample_nodes = [
+        {"name": "node-a", "online": True, **parse_reboot(probe)},
+        {"name": "node-b", "online": True, **current},
+        {"name": "node-c", "online": True, **unchecked},
+        {"name": "node-d", "online": False, **unchecked},
+    ]
+    assert reboot_line(sample_nodes, False) == (
+        "reboot  pending  node-a (7.0.14-17-pve -> 7.0.14-32-pve)  not checked  node-c"
+    )
+    assert reboot_line(sample_nodes[1:2], False) == "reboot  none pending"
     example = (Path(__file__).resolve().parent / "lab.example.toml").read_text()
     parsed = tomllib.loads(example)
     assert parsed["cluster"] == "node-a"

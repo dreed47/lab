@@ -42,7 +42,7 @@ Reports stay short: bullets, no walls of text.
 ## Commands
 
 ```bash
-lab status              # quorum, nodes, configured camera host, every guest
+lab status              # quorum, nodes, pending reboots, configured camera host, every guest
 lab status --json
 lab on <node>           # guests on one cluster node
 lab where <name>        # name or guest id
