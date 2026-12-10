@@ -74,6 +74,6 @@ The program and the config are not updated the same way.
 
 - The program is the git checkout. Each run pulls with `--ff-only` when `main` on the remote is ahead, unless the checkout has uncommitted changes. `LAB_NO_UPDATE=1` turns that off. Do not copy the script from another computer. Edit and push from one checkout. Other computers only pull. Pull before editing, or an old checkout can push over newer work.
 - The config is `~/.config/lab/config.toml`. It is not in git. After a change, copy that one file to every computer that runs `lab`. A computer that did not get the copy still has the old host names.
-- If the user wants you to keep the copies in sync, they must name the computers. Pull the script on each after a script change. Copy the config file to each after a config change. Do not copy the script. Do not commit the config.
+- If the user wants you to keep the copies in sync, they must name the computers. After a script change, each one pulls on its next run; confirm they show the same commit. Copy the config file to each after a config change. Do not copy the script. Do not commit the config.
 
 

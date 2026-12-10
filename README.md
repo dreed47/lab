@@ -70,7 +70,7 @@ scp ~/.config/lab/config.toml other-computer:.config/lab/config.toml
 
 If you skip that copy, the other computer still has the old host names.
 
-If you want your agent to keep this in sync, tell it which computers run `lab`. After a script change, it pulls on each one. After a config change, it copies that config file to each one. It does not copy the script. It does not commit the config. It does not start, stop, or migrate guests.
+If you want your agent to keep this in sync, tell it which computers run `lab`. After a script change, each one pulls on its next run, and the agent can confirm they all show the same commit. After a config change, it copies that config file to each one. It does not copy the script. It does not commit the config. It does not start, stop, or migrate guests.
 
 
 

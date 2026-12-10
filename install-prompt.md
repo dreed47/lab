@@ -36,4 +36,4 @@ Run `lab --self-check`, then one live command they expect to work, such as `lab 
 
 ## More than one computer
 
-If they later run `lab` on another computer, do not copy the script there. Clone or pull the repo. Copy only `~/.config/lab/config.toml`. The rules are in the README section "More than one computer" and in the skill. If they want you to keep those copies in sync, ask which computers run `lab`, then pull the script on each and copy the config file to each. Do not commit the config.
+If they later run `lab` on another computer, do not copy the script there. Clone or pull the repo. Copy only `~/.config/lab/config.toml`. The rules are in the README section "More than one computer" and in the skill. If they want you to keep those copies in sync, ask which computers run `lab`, then copy the config file to each. The script pulls itself on its next run; confirm each computer shows the same commit. Do not commit the config.
