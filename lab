@@ -941,6 +941,95 @@ def cmd_recordings() -> int:
     return 0
 
 
+_PUBLISHED_PORT = re.compile(
+    r"(?:(?P<bind>(?:\d+\.){3}\d+):|\[::\]:|:::)?(?P<port>\d+)->\d+/"
+)
+
+
+def published_host_ports(text: str) -> list[int]:
+    """Host ports from a `docker ps` Ports column. Skip unpublished and loopback."""
+    found: list[int] = []
+    for match in _PUBLISHED_PORT.finditer(text):
+        bind = match.group("bind") or ""
+        if bind.startswith("127."):
+            continue
+        port = int(match.group("port"))
+        if port not in found:
+            found.append(port)
+    return found
+
+
+def parse_docker_ps(text: str) -> list[dict]:
+    rows = []
+    for line in text.splitlines():
+        if "\t" not in line:
+            continue
+        name, status, ports = (line.split("\t", 2) + ["", ""])[:3]
+        name = name.strip()
+        if not name or name.lower() == "names":
+            continue
+        rows.append(
+            {
+                "name": name,
+                "running": status.strip().lower().startswith("up"),
+                "ports": published_host_ports(ports),
+            }
+        )
+    return rows
+
+
+def docker_vmid() -> int | None:
+    data = section("docker")
+    if not data or data.get("vmid") in (None, ""):
+        return None
+    return int(data["vmid"])
+
+
+def first_lan_ip(text: str) -> str | None:
+    for token in text.split():
+        if on_lan(token):
+            return token
+    return None
+
+
+def docker_probe(node: str, vmid: int) -> tuple[list[dict], str | None]:
+    fmt = r"{{.Names}}\t{{.Status}}\t{{.Ports}}"
+    script = "docker ps -a --format " + shlex.quote(fmt) + "; echo ---; hostname -I"
+    remote = f"pct exec {int(vmid)} -- sh -c " + shlex.quote(script)
+    raw = ssh(node, remote)
+    listing, _, addrs = raw.partition("---")
+    return parse_docker_ps(listing), first_lan_ip(addrs)
+
+
+def container_urls(row: dict, ip: str | None) -> list[str]:
+    name = row["name"]
+    if not row["running"]:
+        raise SystemExit(f"{name} is not running.")
+    if not row["ports"]:
+        raise SystemExit(f"{name} has no published port.")
+    if not ip:
+        raise SystemExit(f"{name} has no LAN address on the docker guest.")
+    return [f"http://{ip}:{port}/" for port in row["ports"]]
+
+
+def show_urls(urls: list[str]) -> int:
+    seen: list[str] = []
+    for url in urls:
+        if url not in seen:
+            seen.append(url)
+    for url in seen:
+        print(url)
+    if len(seen) != 1 or os.environ.get("LAB_OPEN") == "0" or not sys.stdout.isatty():
+        return 0
+    subprocess.Popen(
+        ["xdg-open", seen[0]],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return 0
+
+
 def open_urls(text: str) -> list[str]:
     return re.findall(r"(?im)^\s*open:\s*(https?://\S+)", text)
 
@@ -957,6 +1046,27 @@ def guest_description(row: dict) -> str:
 def cmd_open(page: str) -> int:
     token = page.strip()
     _, vms = cluster()
+    probe_error = ""
+    if not token.isdigit():
+        vmid = docker_vmid()
+        host = guest(vms, vmid) if vmid is not None else None
+        if vmid is not None and host is None:
+            probe_error = f"Docker guest {vmid} is not on the cluster."
+        elif host is not None and host.get("status") != "running":
+            probe_error = (
+                f"Docker guest {host.get('name') or vmid} {vmid} is {host.get('status')}."
+            )
+        elif host is not None:
+            try:
+                containers, ip = docker_probe(str(host["node"]), vmid)
+            except SystemExit as err:
+                probe_error = str(err)
+            else:
+                hits = [row for row in containers if row["name"].lower() == token.lower()]
+                if len(hits) > 1:
+                    raise SystemExit(f"{token} matches more than one container.")
+                if hits:
+                    return show_urls(container_urls(hits[0], ip))
     rows = guest_rows(vms)
     if token.isdigit():
         found = [row for row in rows if row["vmid"] == int(token)]
@@ -965,7 +1075,7 @@ def cmd_open(page: str) -> int:
     urls: list[str] = []
     for row in found:
         urls.extend(open_urls(guest_description(row)))
-    if not urls:
+    if not urls and not token.isdigit():
         fallback = pages().get(token.lower())
         if fallback:
             urls = [fallback]
@@ -974,21 +1084,14 @@ def cmd_open(page: str) -> int:
         if url not in seen:
             seen.append(url)
     if not seen:
-        raise SystemExit(
+        message = (
             f"No open: line for {page}. In the guest notes, add a line like:\n"
             "open: http://10.0.0.5:32400/"
         )
-    for url in seen:
-        print(url)
-    if len(seen) != 1 or os.environ.get("LAB_OPEN") == "0" or not sys.stdout.isatty():
-        return 0
-    subprocess.Popen(
-        ["xdg-open", seen[0]],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    return 0
+        if probe_error and not found:
+            message = f"{probe_error}\n{message}"
+        raise SystemExit(message)
+    return show_urls(seen)
 
 
 def toml_str(value: str) -> str:
@@ -1209,6 +1312,23 @@ def self_check() -> int:
         "open%3A http%3A//10.0.0.5%3A32400/%0Aother text"
     )
     assert open_urls(sample_note) == ["http://10.0.0.5:32400/"]
+    assert published_host_ports("0.0.0.0:7860->5000/tcp, :::7860->5000/tcp") == [7860]
+    assert published_host_ports("[::]:7840->5000/tcp") == [7840]
+    assert published_host_ports("8080/tcp, 8747->8747/tcp, :::8747->8747/tcp") == [8747]
+    assert published_host_ports("127.0.0.1:8080->80/tcp") == []
+    assert published_host_ports("6379/tcp") == []
+    assert published_host_ports("") == []
+    assert published_host_ports("0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp") == [80, 443]
+    sample_ps = (
+        "web\tUp 3 hours (healthy)\t0.0.0.0:7860->5000/tcp, :::7860->5000/tcp\n"
+        "helper\tUp 2 hours (healthy)\t\n"
+        "old-app\tExited (0) 2 days ago\t0.0.0.0:9->9/tcp\n"
+    )
+    parsed_ps = parse_docker_ps(sample_ps)
+    assert parsed_ps[0]["ports"] == [7860] and parsed_ps[0]["running"]
+    assert parsed_ps[1]["ports"] == [] and parsed_ps[1]["running"]
+    assert parsed_ps[2]["running"] is False and parsed_ps[2]["ports"] == [9]
+    assert parse_docker_ps("not a container line\n") == []
     sample_rows = guest_rows(
         [
             {"vmid": 203, "type": "lxc", "name": "adguard", "status": "running", "node": "node-a"},
@@ -1351,7 +1471,7 @@ def main() -> int:
     storage = sub.add_parser("storage", help="disk on one node, or every node and the shared storage")
     storage.add_argument("node", nargs="?")
     sub.add_parser("recordings", help="recording disk from config, if set")
-    open_p = sub.add_parser("open", help="open the URL from a guest's notes, or a known page")
+    open_p = sub.add_parser("open", help="open a container port, a guest note, or a known page")
     open_p.add_argument("page")
 
     shell = sub.add_parser("shell", help="shell on a node, or one command")

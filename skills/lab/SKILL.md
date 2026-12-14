@@ -56,13 +56,13 @@ lab tasks               # cluster jobs since yesterday that need a look
 lab mem                 # RAM and swap
 lab storage
 lab recordings          # recording disk from config, if set
-lab open <name>         # URL from guest notes, or a name under [pages]
+lab open <name>         # container port, guest notes, or a name under [pages]
 lab --self-check        # local checks, no network
 ```
 
 Stopped guests are refused. Two guests with the same name are refused. Use `lab where` and the number.
 
-A new guest shows up in status, on, where, guest, and open with no edit. `lab open` needs an `open:` line in the guest notes, or a name under `[pages]`.
+A new guest shows up in status, on, where, guest, and open with no edit. `lab open` uses a container's published port when `[docker]` names that guest, otherwise an `open:` line in the guest notes, or a name under `[pages]`.
 
 ## First setup
 

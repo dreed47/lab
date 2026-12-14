@@ -146,6 +146,8 @@ open: http://10.0.0.5:32400/
 
 `lab open plex` and `lab open 100` both read that line. Several `open:` lines are printed and left for you to choose. One line opens in the browser.
 
+If `[docker]` names a guest, `lab open app` looks for a container of that name on it. The URL is `http://<guest-ip>:<published-port>/`. The port is the host side from `docker ps` (`7860->5000` is port 7860). A port with no `->`, such as `6379/tcp`, is not published and does not open. A container with no published port fails. Notes are not used for that name.
+
 `LAB_OPEN=0` prints the URL and does not launch a browser. A pipe does the same.
 
 These names still open when the notes have no `open:` line, if they are listed under `[pages]`. A guest number does not use that list. Add the note, or use the name.
@@ -177,5 +179,6 @@ These stay in `~/.config/lab/config.toml`, not in the script:
 - Home Assistant guest, Zigbee guests, and the camera host
 - Backup window, if you have one
 - Fallback pages for `lab open`
+- Docker guest, if `lab open` should build a URL from a container port
 
 A new physical node needs an SSH `Host` entry and a name in `cluster_nodes`. A shell-only machine goes in `shell_hosts` only.

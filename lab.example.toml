@@ -41,3 +41,6 @@ address = "10.0.0.16"
 url = "https://10.0.0.16:8971"
 container = "frigate"
 recordings = "/mnt/recordings"
+
+[docker]
+vmid = 300
